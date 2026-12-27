@@ -1,6 +1,6 @@
 {
   "rewrites": [
-    { "source": "/api/v1/:path*", "destination": "https://portfolio-api-j0y5.onrender.com/:path*" },
+    { "source": "/api/v1/:path*", "destination": "https://portfolio-api-j0y5.onrender.com/api/v1/:path*" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]
 }
