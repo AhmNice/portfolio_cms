@@ -2,6 +2,7 @@ import type { UserDTO } from "../interface/user.dto";
 import { create } from "zustand";
 import { handleRequest } from "../lib/request";
 import api from "../lib/axios";
+import type { AxiosResponse } from "axios";
 
 interface AuthState {
   user: UserDTO | null;
@@ -11,10 +12,10 @@ interface AuthState {
   error: string | null;
 }
 
-interface AuthResponse<T = any> {
+interface AuthResponse<T = undefined> {
   success: boolean;
   message: string;
-  data?: UserDTO | null | T;
+  data: T | null;
 }
 
 interface LoginPayload {
@@ -22,7 +23,21 @@ interface LoginPayload {
   password: string;
 }
 
-const initialState: AuthState = {
+interface AuthActions {
+  login: (payload: LoginPayload) => Promise<AuthResponse<UserDTO>>;
+  authenticate: () => Promise<void>;
+  logout: () => Promise<AuthResponse>;
+  requestAccountRecovery: (
+    secretKey: string,
+  ) => Promise<AuthResponse<{ recoveryToken: string }>>;
+  changePassword: (payload: {
+    newPassword: string;
+    token: string;
+  }) => Promise<AuthResponse>;
+  reset: () => void;
+}
+
+const signedOut: AuthState = {
   user: null,
   loading: false,
   error: null,
@@ -30,170 +45,125 @@ const initialState: AuthState = {
   isAuthenticated: false,
 };
 
-interface AuthActions {
-  login: (payload: LoginPayload) => Promise<AuthResponse>;
-  authenticate: () => Promise<void>;
-  logout: () => Promise<AuthResponse>;
-  requestAccountRecovery: (
-    secretKey: string,
-  ) => Promise<AuthResponse<{ recoveryToken: string }>>;
-  changePassword: ({
-    newPassword,
-    token,
-  }: {
-    newPassword: string;
-    token: string;
-  }) => Promise<AuthResponse>;
-  reset: () => void;
-}
+// Runs a request with a toast and returns one consistent result shape
+const send = async <T = undefined>(
+  request: () => Promise<AxiosResponse>,
+  successMessage: string,
+  failureMessage: string,
+): Promise<AuthResponse<T>> => {
+  let result: AuthResponse<T> = {
+    success: false,
+    message: failureMessage,
+    data: null,
+  };
+
+  await handleRequest({
+    request,
+    onSuccess: (body) => {
+      result = {
+        success: true,
+        message: successMessage,
+        data: (body.data ?? null) as T | null,
+      };
+    },
+    onError: (error) => {
+      result.message = error.response?.data?.message || failureMessage;
+    },
+    showToast: true,
+  });
+
+  return result;
+};
 
 export const useAuthStore = create<AuthState & AuthActions>((set, get) => ({
-  ...initialState,
+  ...signedOut,
+  // True until the first check finishes, so guards don't redirect too early
+  isAuthenticating: true,
 
-  login: async (payload: LoginPayload) => {
+  login: async (payload) => {
     set({ loading: true, error: null });
-    const response: AuthResponse = {
-      success: false,
-      message: "",
-      data: null,
-    };
+    const response = await send<UserDTO>(
+      () => api.post("/auth/login", payload),
+      "Login successful",
+      "Login failed",
+    );
 
-    await handleRequest({
-      request: () => api.post("/auth/login", payload),
-      onSuccess: (data) => {
-        set({
-          user: data.data as UserDTO,
-          loading: false,
-          isAuthenticating: false,
-          isAuthenticated: true,
-        });
-        response.success = true;
-        response.message = "Login successful";
-        response.data = data.data as UserDTO;
-      },
-      onError: (error) => {
-        set({
-          error: error.response?.data?.message || "Login failed",
-          loading: false,
-          isAuthenticating: false,
-        });
-        response.success = false;
-        response.message =
-          (error.response?.data?.message as string) || "Login failed";
-        response.data = null;
-      },
-      showToast: true,
-    });
-
-    return response;
-  },
-
-  logout: async () => {
-    const response: AuthResponse = {
-      success: false,
-      message: "",
-      data: null,
-    };
-
-    await handleRequest({
-      request: () => api.post("/auth/logout"),
-      onSuccess: () => {
-        get().reset(); // 1. Purge all auth state
-        response.success = true;
-        response.message = "Logout successful";
-      },
-      onError: (error) => {
-        // 2. Clear user & auth state EVEN IF backend call fails (e.g., token already expired)
-        get().reset();
-        response.success = false;
-        response.message =
-          error.response?.data?.message ||
-          "Logout failed on server, cleared locally";
-      },
-      showToast: true,
-    });
-
+    set(
+      response.success
+        ? {
+            user: response.data,
+            loading: false,
+            isAuthenticating: false,
+            isAuthenticated: true,
+          }
+        : { error: response.message, loading: false, isAuthenticating: false },
+    );
     return response;
   },
 
   authenticate: async () => {
-    set({ isAuthenticating: true });
+    // Spinner only when nobody is signed in yet, not on background checks
+    set({ isAuthenticating: !get().isAuthenticated, error: null });
     await handleRequest({
       request: () => api.get("/auth/me"),
-      onSuccess: (data) => {
+      onSuccess: (body) => {
         set({
-          user: data.data as UserDTO,
-          loading: false,
+          user: body.data as UserDTO,
           isAuthenticating: false,
           isAuthenticated: true,
         });
       },
-      onError: () => {
-        get().reset(); // Clear state if token verification fails
+      onError: (error) => {
+        // Only 401 means signed out. A 503 or network error does not.
+        if (error.response?.status === 401) {
+          get().reset();
+          return;
+        }
+        set({
+          isAuthenticating: false,
+          error: "Couldn't reach the server. Please try again.",
+        });
       },
       showToast: false,
     });
   },
 
-  requestAccountRecovery: async (secretKey: string) => {
-    const response: AuthResponse<{ recoveryToken: string }> = {
-      success: false,
-      message: "",
-      data: null,
-    };
-
-    await handleRequest({
-      request: () => api.post("/auth/request-recovery", { secretKey }),
-      onSuccess: (data) => {
-        response.success = true;
-        response.message = "Recovery request successful";
-        response.data = data.data as { recoveryToken: string };
-      },
-      onError: (error) => {
-        response.success = false;
-        response.message =
-          error.response?.data?.message || "Recovery request failed";
-      },
-      showToast: true,
-    });
-
+  logout: async () => {
+    set({ loading: true });
+    const response = await send(
+      () => api.post("/auth/logout"),
+      "Logout successful",
+      "Logout failed on server, signed out on this screen only",
+    );
+    get().reset();
     return response;
   },
 
-  changePassword: async ({
-    newPassword,
-    token,
-  }: {
-    newPassword: string;
-    token: string;
-  }) => {
-    const response: AuthResponse = {
-      success: false,
-      message: "",
-      data: null,
-    };
+  requestAccountRecovery: async (secretKey) => {
+    set({ loading: true, error: null });
+    const response = await send<{ recoveryToken: string }>(
+      () => api.post("/auth/request-recovery", { secretKey }),
+      "Recovery request successful",
+      "Recovery request failed",
+    );
+    set({ loading: false });
+    return response;
+  },
 
-    await handleRequest({
-      request: () =>
+  changePassword: async ({ newPassword, token }) => {
+    set({ loading: true, error: null });
+    const response = await send(
+      () =>
         api.post("/auth/change-password", {
           newPassword,
           recoveryToken: token,
         }),
-      onSuccess: (data) => {
-        response.success = true;
-        response.message = "Password changed successfully";
-        response.data = data.data as UserDTO;
-      },
-      onError: (error) => {
-        response.success = false;
-        response.message =
-          error.response?.data?.message || "Failed to change password";
-      },
-      showToast: true,
-    });
-
+      "Password changed successfully",
+      "Failed to change password",
+    );
+    set({ loading: false });
     return response;
   },
 
-  reset: () => set({ ...initialState }),
+  reset: () => set(signedOut),
 }));
