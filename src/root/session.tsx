@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { useLocation } from "react-router";
 import { useAuthStore } from "../store/auth.store";
+import { handleLogoutStorage } from "../lib/crossTabSession";
 
 const MIN_GAP_MS = 9_000;
 const INTERVAL_MS = 5 * 60 * 1000;
@@ -21,8 +22,9 @@ const SessionChecker = () => {
     lastCheckRef.current = now;
     try {
       await authenticate();
+    } catch (error) {
+      console.error("Error during session check:", error);
     } finally {
-      // Always reset, even if the effect was cleaned up meanwhile
       isCheckingRef.current = false;
     }
   }, [authenticate]);
@@ -32,10 +34,28 @@ const SessionChecker = () => {
     checkSession();
   }, [pathname, checkSession]);
 
-  // Separate effect, so navigating doesn't restart the 5-minute timer
+  // Separate effect, so navigating doesn't restart the timer
   useEffect(() => {
+    window.addEventListener("storage", handleLogoutStorage);
     const interval = setInterval(checkSession, INTERVAL_MS);
-    return () => clearInterval(interval);
+
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("storage", handleLogoutStorage);
+    };
+  }, [checkSession]);
+
+  // Separate effect, so navigating doesn't restart the timer
+  useEffect(() => {
+    window.addEventListener("storage", handleLogoutStorage);
+    window.addEventListener("focus", checkSession);
+    const interval = setInterval(checkSession, INTERVAL_MS);
+
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("storage", handleLogoutStorage);
+      window.removeEventListener("focus", checkSession);
+    };
   }, [checkSession]);
 
   return null;

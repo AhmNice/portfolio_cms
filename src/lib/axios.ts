@@ -2,6 +2,12 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import { useAuthStore } from "../store/auth.store";
 
+const pendingRequests = new Set<AbortController>();
+
+export const cancelPendingRequests = () => {
+  for (const controller of pendingRequests) controller.abort();
+  pendingRequests.clear();
+};
 const api = axios.create({
   // Production always goes through the Vercel rewrite, so cookies work
   baseURL: import.meta.env.PROD
